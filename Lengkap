@@ -1,0 +1,333 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+
+// ============================= // KARYA: POS + INVENTORY + PROYEK (Prototype) // - Single-file React component (Canvas preview ready) // - TailwindCSS utility classes // - Data persisted in localStorage // =============================
+
+// Helpers const uid = () => Math.random().toString(36).slice(2, 10); const todayISO = () => new Date().toISOString(); const fmtIDR = (n) => new Intl.NumberFormat("id-ID", { style: "currency", currency: "IDR", maximumFractionDigits: 0 }).format(n || 0); const fromLocal = (k, def) => { try { const v = JSON.parse(localStorage.getItem(k)); return v ?? def; } catch { return def; } }; const toLocal = (k, v) => localStorage.setItem(k, JSON.stringify(v));
+
+const initialCatalog = [ { id: uid(), name: "Kaca Tempered 8mm", type: "material", unit: "m²", price: 550000, stock: 50 }, { id: uid(), name: "Kaca Bening 5mm", type: "material", unit: "m²", price: 300000, stock: 200 }, { id: uid(), name: "Profil Aluminium 3"", type: "material", unit: "m", price: 65000, stock: 500 }, { id: uid(), name: "Engsel Pintu Kaca", type: "material", unit: "pcs", price: 45000, stock: 100 }, { id: uid(), name: "Handle Pintu Kaca (set)", type: "material", unit: "set", price: 250000, stock: 50 }, { id: uid(), name: "Sealant Silicone", type: "material", unit: "tube", price: 35000, stock: 80 }, { id: uid(), name: "Jasa Pemasangan Kaca", type: "service", unit: "m²", price: 150000, stock: null }, { id: uid(), name: "Jasa Pemasangan Aluminium", type: "service", unit: "m", price: 40000, stock: null }, { id: uid(), name: "Survey & Pengukuran", type: "service", unit: "item", price: 50000, stock: null }, ];
+
+// Compute simple BOM for proyek templates function generateBOM(template, w, h, catalog) { // dimensions in meters // Return array of {itemId, qty, note} const byName = (n) => catalog.find((c) => c.name === n)?.id; const glass8 = byName("Kaca Tempered 8mm") || catalog[0]?.id; const glass5 = byName("Kaca Bening 5mm") || catalog[1]?.id; const alu = byName('Profil Aluminium 3"') || catalog.find(c=>c.unit==='m' && c.type==='material')?.id; const hinge = byName("Engsel Pintu Kaca"); const handle = byName("Handle Pintu Kaca (set)"); const sealant = byName("Sealant Silicone"); const jasaKaca = byName("Jasa Pemasangan Kaca"); const jasaAlu = byName("Jasa Pemasangan Aluminium");
+
+const perim = 2 * (w + h); // meter const area = w * h; // m2
+
+if (template === "Pintu Kaca (1 daun)") { return [ { itemId: glass8, qty: Math.max(area * 0.9, 0.01), note: "Kaca untuk daun pintu (allowance)" }, { itemId: alu, qty: perim * 1.0, note: "Rangka aluminium (perkiraan)" }, { itemId: hinge, qty: 3, note: "Engsel 3 pcs" }, { itemId: handle, qty: 1, note: "Handle set" }, { itemId: sealant, qty: Math.ceil(perim / 6), note: "Sealant" }, { itemId: jasaKaca, qty: Math.max(area, 0.01), note: "Jasa pemasangan kaca (m²)" }, { itemId: jasaAlu, qty: Math.max(perim, 0.01), note: "Jasa pemasangan aluminium (m)" }, ]; } if (template === "Partisi Kaca") { return [ { itemId: glass5, qty: Math.max(area, 0.01), note: "Kaca partisi (m²)" }, { itemId: alu, qty: perim * 1.2, note: "Rangka + tiang tengah (perkiraan)" }, { itemId: sealant, qty: Math.ceil(perim / 5), note: "Sealant" }, { itemId: jasaKaca, qty: Math.max(area, 0.01), note: "Jasa pemasangan kaca" }, { itemId: jasaAlu, qty: Math.max(perim, 0.01), note: "Jasa pemasangan aluminium" }, ]; } return []; }
+
+export default function App() { const [tab, setTab] = useState("penjualan"); const [catalog, setCatalog] = useState(() => fromLocal("karya_catalog", initialCatalog)); const [sales, setSales] = useState(() => fromLocal("karya_sales", [])); const [purchases, setPurchases] = useState(() => fromLocal("karya_purchases", [])); const [projects, setProjects] = useState(() => fromLocal("karya_projects", [])); const [company, setCompany] = useState(() => fromLocal("karya_company", { name: "KARYA Kaca & Aluminium", address: "Jl. Contoh No. 1, Sumbul - Dairi", phone: "0852-6222-2676" }));
+
+useEffect(() => { toLocal("karya_catalog", catalog); }, [catalog]); useEffect(() => { toLocal("karya_sales", sales); }, [sales]); useEffect(() => { toLocal("karya_purchases", purchases); }, [purchases]); useEffect(() => { toLocal("karya_projects", projects); }, [projects]); useEffect(() => { toLocal("karya_company", company); }, [company]);
+
+// ----- Catalog CRUD ----- function addCatalogItem(item) { setCatalog((c) => [...c, { id: uid(), ...item }]); } function updateCatalogItem(id, patch) { setCatalog((c) => c.map((it) => it.id === id ? { ...it, ...patch } : it)); } function deleteCatalogItem(id) { setCatalog((c) => c.filter((it) => it.id !== id)); }
+
+// ----- Inventory Movements ----- function purchaseIn({ supplier, lines, note }) { const po = { id: uid(), date: todayISO(), supplier, lines, note, total: lines.reduce((a, l) => a + l.qty * l.price, 0) }; setPurchases((p) => [po, ...p]); // increase stock for material items setCatalog((c) => c.map((it) => { const line = lines.find((l) => l.itemId === it.id); if (line && it.type === "material") return { ...it, stock: (it.stock || 0) + Number(line.qty) }; return it; })); return po.id; }
+
+function applyStockOut(lines) { // reduce stock for material items only setCatalog((c) => c.map((it) => { const line = lines.find((l) => l.itemId === it.id); if (line && it.type === "material") return { ...it, stock: Math.max((it.stock || 0) - Number(line.qty), 0) }; return it; })); }
+
+// ----- Sales / Invoice ----- function createInvoice({ customer, lines, discount = 0, taxPct = 0, paid = 0, note }) { const subtotal = lines.reduce((a, l) => a + l.qty * l.price, 0); const discountAmount = typeof discount === "number" && discount < 1 ? subtotal * discount : Number(discount || 0); const taxed = (subtotal - discountAmount) * (1 + taxPct); const total = Math.round(taxed); const inv = { id: "INV-" + uid().toUpperCase(), date: todayISO(), customer, lines, subtotal, discountAmount, taxPct, total, paid, due: Math.max(total - paid, 0), note, status: paid >= total ? "LUNAS" : (paid > 0 ? "DP" : "BELUM BAYAR") }; setSales((s) => [inv, ...s]); applyStockOut(lines); return inv.id; }
+
+// ----- Projects ----- function createProject({ name, client, width, height, template, extraNote }) { const bom = generateBOM(template, width, height, catalog); const prj = { id: "PRJ-" + uid().toUpperCase(), date: todayISO(), name, client, width, height, template, bom, status: "Survey", note: extraNote || "" }; setProjects((p) => [prj, ...p]); return prj.id; }
+
+function convertProjectToInvoice(prj, addServiceOnly=false) { const lines = prj.bom .filter((b) => addServiceOnly ? catalog.find(x=>x.id===b.itemId)?.type === 'service' : true) .map((b) => { const item = catalog.find((c) => c.id === b.itemId); return { itemId: b.itemId, name: item?.name, unit: item?.unit, qty: Number(b.qty.toFixed(2)), price: item?.price || 0, note: b.note }; }); const id = createInvoice({ customer: prj.client, lines }); // set project status setProjects((ps) => ps.map((p) => p.id === prj.id ? { ...p, status: "Ditagihkan" } : p)); return id; }
+
+// ----- UI Components ----- const TabButton = ({ id, icon, label }) => ( <button onClick={() => setTab(id)} className={px-3 py-2 rounded-xl text-sm font-medium transition ${tab===id? 'bg-black text-white' : 'bg-white text-gray-700 hover:bg-gray-100'} shadow-sm}>{icon} {label}</button> );
+
+const Section = ({ title, children, right }) => ( <div className="bg-white rounded-2xl shadow p-4 md:p-6"> <div className="flex items-center justify-between mb-4"> <h3 className="text-lg font-semibold">{title}</h3> {right} </div> {children} </div> );
+
+const Finder = ({ onPick }) => { const [q, setQ] = useState(""); const filtered = useMemo(() => catalog.filter((c) => c.name.toLowerCase().includes(q.toLowerCase())), [q, catalog]); return ( <div className="space-y-2"> <input value={q} onChange={(e)=>setQ(e.target.value)} placeholder="Cari barang/jasa..." className="w-full border rounded-xl px-3 py-2"/> <div className="max-h-56 overflow-auto border rounded-xl"> {filtered.map((c) => ( <div key={c.id} className="flex items-center justify-between px-3 py-2 hover:bg-gray-50"> <div> <div className="font-medium">{c.name}</div> <div className="text-xs text-gray-500">{c.type === 'material' ? 'Material' : 'Jasa'} • {c.unit} • {c.type==='material' ? Stok: ${c.stock} : 'No Stok'}</div> </div> <div className="flex items-center gap-2"> <div className="text-sm text-gray-700">{fmtIDR(c.price)}</div> <button className="text-xs px-2 py-1 rounded-lg bg-black text-white" onClick={()=>onPick(c)}>Pilih</button> </div> </div> ))} </div> </div> ); };
+
+// ----- Penjualan View ----- function Penjualan() { const [customer, setCustomer] = useState(""); const [note, setNote] = useState(""); const [lines, setLines] = useState([]); const [discount, setDiscount] = useState(0); // nominal const [taxPct, setTaxPct] = useState(0); const addLine = (item) => setLines((ls) => [...ls, { itemId: item.id, name: item.name, unit: item.unit, qty: 1, price: item.price, note: "" }]); const updateLine = (i, patch) => setLines((ls) => ls.map((l, idx) => idx === i ? { ...l, ...patch } : l)); const deleteLine = (i) => setLines((ls) => ls.filter((_, idx) => idx !== i)); const sub = lines.reduce((a, l) => a + l.qty * l.price, 0); const total = Math.round((sub - Number(discount || 0)) * (1 + Number(taxPct || 0)));
+
+const doSave = () => {
+  if (!lines.length) return alert("Tambahkan item dulu");
+  const id = createInvoice({ customer: customer || "UMUM", lines, discount, taxPct, paid: 0, note });
+  setCustomer(""); setLines([]); setDiscount(0); setTaxPct(0); setNote("");
+  alert(`Invoice ${id} tersimpan!`);
+};
+
+return (
+  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <Section title="Cari & Tambah Item">
+      <Finder onPick={addLine} />
+    </Section>
+    <Section title="Keranjang / Invoice">
+      <div className="space-y-2">
+        <input value={customer} onChange={e=>setCustomer(e.target.value)} placeholder="Nama pelanggan" className="w-full border rounded-xl px-3 py-2"/>
+        <div className="border rounded-xl overflow-hidden">
+          <table className="w-full text-sm">
+            <thead className="bg-gray-50">
+              <tr>
+                <th className="p-2 text-left">Item</th>
+                <th className="p-2">Qty</th>
+                <th className="p-2">Harga</th>
+                <th className="p-2">Subtotal</th>
+                <th className="p-2"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {lines.map((l, i) => (
+                <tr key={i} className="border-t">
+                  <td className="p-2">
+                    <div className="font-medium">{l.name}</div>
+                    <div className="text-xs text-gray-500">{l.unit} {l.note? `• ${l.note}`:''}</div>
+                  </td>
+                  <td className="p-2 text-center">
+                    <input type="number" min="0" step="0.01" value={l.qty} onChange={e=>updateLine(i,{qty:Number(e.target.value)})} className="w-20 border rounded-lg px-2 py-1 text-right"/>
+                  </td>
+                  <td className="p-2 text-right">
+                    <input type="number" min="0" step="100" value={l.price} onChange={e=>updateLine(i,{price:Number(e.target.value)})} className="w-28 border rounded-lg px-2 py-1 text-right"/>
+                  </td>
+                  <td className="p-2 text-right">{fmtIDR(l.qty * l.price)}</td>
+                  <td className="p-2 text-right"><button className="text-xs px-2 py-1 bg-red-600 text-white rounded-lg" onClick={()=>deleteLine(i)}>Hapus</button></td>
+                </tr>
+              ))}
+              {!lines.length && (
+                <tr><td colSpan={5} className="p-4 text-center text-gray-500">Belum ada item</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <input type="number" value={discount} onChange={e=>setDiscount(Number(e.target.value))} className="border rounded-xl px-3 py-2" placeholder="Diskon (nominal)"/>
+          <input type="number" step="0.01" value={taxPct} onChange={e=>setTaxPct(Number(e.target.value))} className="border rounded-xl px-3 py-2" placeholder="Pajak (mis. 0.11)"/>
+          <div className="flex items-center justify-end font-semibold">Total: {fmtIDR(total)}</div>
+        </div>
+        <textarea value={note} onChange={e=>setNote(e.target.value)} placeholder="Catatan" className="w-full border rounded-xl px-3 py-2" />
+        <div className="flex gap-2">
+          <button onClick={doSave} className="px-4 py-2 bg-black text-white rounded-xl">Simpan & Kurangi Stok</button>
+        </div>
+      </div>
+    </Section>
+    <Section title="Riwayat Penjualan">
+      <div className="max-h-[440px] overflow-auto">
+        {sales.map((s) => (
+          <div key={s.id} className="border rounded-xl p-3 mb-2">
+            <div className="flex items-center justify-between">
+              <div className="font-semibold">{s.id} — {s.customer}</div>
+              <div className={`text-xs ${s.status==='LUNAS'?'text-green-700': s.status==='DP'?'text-amber-700':'text-red-700'}`}>{s.status}</div>
+            </div>
+            <div className="text-xs text-gray-500">{new Date(s.date).toLocaleString()}</div>
+            <div className="text-sm mt-1">Total {fmtIDR(s.total)} • Dibayar {fmtIDR(s.paid)} • Sisa {fmtIDR(s.due)}</div>
+          </div>
+        ))}
+        {!sales.length && <div className="text-gray-500 text-sm">Belum ada penjualan</div>}
+      </div>
+    </Section>
+  </div>
+);
+
+}
+
+// ----- Inventory View ----- function Inventory() { const [supplier, setSupplier] = useState(""); const [note, setNote] = useState(""); const [lines, setLines] = useState([]); const addLine = (item) => setLines((ls)=>[...ls, { itemId: item.id, name: item.name, unit: item.unit, qty: 1, price: item.price }]); const updateLine = (i, patch) => setLines((ls)=> ls.map((l,idx)=> idx===i? {...l,...patch}:l)); const removeLine = (i) => setLines((ls)=> ls.filter((_,idx)=> idx!==i)); const total = lines.reduce((a,l)=> a + l.qtyl.price, 0); const doSave = () => { if (!lines.length) return alert("Tambahkan item dulu"); const nonMaterial = lines.find(l => catalog.find(c=>c.id===l.itemId)?.type !== 'material'); if (nonMaterial) return alert("Hanya material yang bisa dibeli ke stok"); purchaseIn({ supplier: supplier || "Umum", lines, note }); setSupplier(""); setLines([]); setNote(""); alert("Pembelian tersimpan dan stok bertambah"); }; return ( <div className="grid grid-cols-1 lg:grid-cols-3 gap-4"> <Section title="Tambah ke Stok"> <Finder onPick={addLine} /> </Section> <Section title="Form Pembelian"> <div className="space-y-2"> <input value={supplier} onChange={e=>setSupplier(e.target.value)} placeholder="Nama supplier" className="w-full border rounded-xl px-3 py-2"/> <div className="border rounded-xl overflow-hidden"> <table className="w-full text-sm"> <thead className="bg-gray-50"> <tr> <th className="p-2 text-left">Material</th> <th className="p-2">Qty</th> <th className="p-2">Harga</th> <th className="p-2">Subtotal</th> <th className="p-2"></th> </tr> </thead> <tbody> {lines.map((l,i)=> ( <tr key={i} className="border-t"> <td className="p-2">{l.name}<div className="text-xs text-gray-500">{l.unit}</div></td> <td className="p-2 text-center"><input type="number" min="0" step="0.01" value={l.qty} onChange={e=>updateLine(i,{qty:Number(e.target.value)})} className="w-20 border rounded-lg px-2 py-1 text-right"/></td> <td className="p-2 text-right"><input type="number" min="0" step="100" value={l.price} onChange={e=>updateLine(i,{price:Number(e.target.value)})} className="w-28 border rounded-lg px-2 py-1 text-right"/></td> <td className="p-2 text-right">{fmtIDR(l.qtyl.price)}</td> <td className="p-2 text-right"><button className="text-xs px-2 py-1 bg-red-600 text-white rounded-lg" onClick={()=>removeLine(i)}>Hapus</button></td> </tr> ))} {!lines.length && <tr><td colSpan={5} className="p-4 text-center text-gray-500">Belum ada item</td></tr>} </tbody> </table> </div> <div className="flex items-center justify-between"> <textarea value={note} onChange={e=>setNote(e.target.value)} placeholder="Catatan" className="border rounded-xl px-3 py-2 w-2/3"/> <div className="font-semibold">Total: {fmtIDR(total)}</div> </div> <button onClick={doSave} className="px-4 py-2 bg-black text-white rounded-xl">Simpan Pembelian</button> </div> </Section> <Section title="Stok & Harga Jual"> <div className="max-h-[440px] overflow-auto"> <table className="w-full text-sm"> <thead className="sticky top-0 bg-white"> <tr className="border-b"> <th className="p-2 text-left">Item</th> <th className="p-2">Unit</th> <th className="p-2">Tipe</th> <th className="p-2">Stok</th> <th className="p-2">Harga</th> <th className="p-2"></th> </tr> </thead> <tbody> {catalog.map((c)=> ( <tr key={c.id} className="border-b"> <td className="p-2">{c.name}</td> <td className="p-2 text-center">{c.unit}</td> <td className="p-2 text-center">{c.type}</td> <td className="p-2 text-center">{c.type==='material' ? c.stock : '-'}</td> <td className="p-2 text-right">{fmtIDR(c.price)}</td> <td className="p-2 text-right"> <button className="text-xs px-2 py-1 bg-gray-900 text-white rounded-lg" onClick={()=>{ const harga = prompt(Ubah harga untuk ${c.name}, String(c.price)); if (harga) updateCatalogItem(c.id, { price: Number(harga) }); }}>Ubah</button> {c.type==='material' && ( <button className="ml-2 text-xs px-2 py-1 bg-gray-200 rounded-lg" onClick={()=>{ const stok = prompt(Ubah stok untuk ${c.name}, String(c.stock)); if (stok!==null) updateCatalogItem(c.id, { stock: Number(stok) }); }}>Stok</button> )} </td> </tr> ))} </tbody> </table> </div> </Section> </div> ); }
+
+// ----- Projects View ----- function ProjectsView() { const [name, setName] = useState(""); const [client, setClient] = useState(""); const [template, setTemplate] = useState("Pintu Kaca (1 daun)"); const [width, setWidth] = useState(1.0); const [height, setHeight] = useState(2.1); const [note, setNote] = useState("");
+
+const doCreate = () => {
+  if (!name || !client) return alert("Isi nama proyek & pelanggan");
+  const id = createProject({ name, client, width: Number(width), height: Number(height), template, extraNote: note });
+  setName(""); setClient(""); setNote("");
+  alert(`Proyek ${id} dibuat, BOM otomatis dihitung`);
+};
+
+return (
+  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <Section title="Buat Proyek">
+      <div className="space-y-2">
+        <input value={name} onChange={e=>setName(e.target.value)} placeholder="Nama proyek" className="w-full border rounded-xl px-3 py-2"/>
+        <input value={client} onChange={e=>setClient(e.target.value)} placeholder="Nama pelanggan" className="w-full border rounded-xl px-3 py-2"/>
+        <div className="grid grid-cols-2 gap-2">
+          <select value={template} onChange={e=>setTemplate(e.target.value)} className="border rounded-xl px-3 py-2">
+            <option>Pintu Kaca (1 daun)</option>
+            <option>Partisi Kaca</option>
+          </select>
+          <div className="text-sm text-gray-600 flex items-center">Template estimasi material otomatis</div>
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <div>
+            <label className="text-xs text-gray-500">Lebar (m)</label>
+            <input type="number" step="0.01" value={width} onChange={e=>setWidth(e.target.value)} className="w-full border rounded-xl px-3 py-2"/>
+          </div>
+          <div>
+            <label className="text-xs text-gray-500">Tinggi (m)</label>
+            <input type="number" step="0.01" value={height} onChange={e=>setHeight(e.target.value)} className="w-full border rounded-xl px-3 py-2"/>
+          </div>
+        </div>
+        <textarea value={note} onChange={e=>setNote(e.target.value)} placeholder="Catatan / lokasi / termin pembayaran" className="w-full border rounded-xl px-3 py-2"/>
+        <button onClick={doCreate} className="px-4 py-2 bg-black text-white rounded-xl">Buat Proyek</button>
+      </div>
+    </Section>
+    <Section title="Daftar Proyek">
+      <div className="max-h-[440px] overflow-auto space-y-2">
+        {projects.map((p)=> (
+          <details key={p.id} className="border rounded-xl p-3">
+            <summary className="cursor-pointer flex items-center justify-between">
+              <div className="font-semibold">{p.id} — {p.name} ({p.client})</div>
+              <div className="text-xs text-gray-600">{p.template} • {new Date(p.date).toLocaleDateString()}</div>
+            </summary>
+            <div className="mt-2 text-sm">
+              <div className="text-gray-600">Ukuran: {p.width}m × {p.height}m</div>
+              <div className="mt-2">
+                <div className="font-medium">BOM / Kebutuhan Material</div>
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b">
+                      <th className="p-1 text-left">Item</th>
+                      <th className="p-1">Qty</th>
+                      <th className="p-1">Unit</th>
+                      <th className="p-1 text-right">Harga</th>
+                      <th className="p-1 text-right">Subtotal</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {p.bom.map((b, i)=>{
+                      const it = catalog.find(c=>c.id===b.itemId);
+                      const sub = (it?.price||0) * b.qty;
+                      return (
+                        <tr key={i} className="border-b">
+                          <td className="p-1">{it?.name}<div className="text-xs text-gray-500">{b.note}</div></td>
+                          <td className="p-1 text-center">{Number(b.qty.toFixed(2))}</td>
+                          <td className="p-1 text-center">{it?.unit}</td>
+                          <td className="p-1 text-right">{fmtIDR(it?.price||0)}</td>
+                          <td className="p-1 text-right">{fmtIDR(sub)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <div className="mt-3 flex gap-2">
+                <button className="px-3 py-1 rounded-lg bg-gray-900 text-white" onClick={()=>{
+                  const id = convertProjectToInvoice(p, false);
+                  alert(`BOM ditagihkan sebagai invoice ${id} & stok dikurangi`);
+                }}>Tagihkan (Material+Jasa)</button>
+                <button className="px-3 py-1 rounded-lg bg-gray-200" onClick={()=>{
+                  const id = convertProjectToInvoice(p, true);
+                  alert(`Jasa saja ditagihkan sebagai invoice ${id}`);
+                }}>Tagihkan (Jasa saja)</button>
+                <button className="px-3 py-1 rounded-lg bg-emerald-600 text-white" onClick={()=>{
+                  const next = prompt("Ubah status (Survey/Produksi/Pemasangan/Selesai/Ditagihkan)", p.status);
+                  if (next) setProjects(ps=> ps.map(x=> x.id===p.id? {...x, status: next}: x));
+                }}>Ubah Status</button>
+              </div>
+            </div>
+          </details>
+        ))}
+        {!projects.length && <div className="text-gray-500 text-sm">Belum ada proyek</div>}
+      </div>
+    </Section>
+    <Section title="Ringkasan Proyek">
+      <div className="space-y-2 text-sm">
+        <div>Total proyek: {projects.length}</div>
+        <div>Sedang berjalan: {projects.filter(p=>["Survey","Produksi","Pemasangan"].includes(p.status)).length}</div>
+        <div>Selesai/Ditagihkan: {projects.filter(p=>["Selesai","Ditagihkan"].includes(p.status)).length}</div>
+      </div>
+    </Section>
+  </div>
+);
+
+}
+
+// ----- Reports View ----- function Reports() { const now = new Date(); const ymd = now.toISOString().slice(0,10); const month = now.getMonth(); const year = now.getFullYear(); const isSameDay = (d) => new Date(d).toISOString().slice(0,10) === ymd; const isSameMonth = (d) => { const x=new Date(d); return x.getMonth()===month && x.getFullYear()===year; }; const todaySales = sales.filter(s=> isSameDay(s.date)); const monthSales = sales.filter(s=> isSameMonth(s.date)); const sum = (arr, f) => arr.reduce((a,x)=> a + f(x), 0);
+
+const topItems = useMemo(()=>{
+  const map = new Map();
+  for (const s of sales) for (const l of s.lines) {
+    const key = l.name;
+    map.set(key, (map.get(key)||0) + l.qty*l.price);
+  }
+  return [...map.entries()].sort((a,b)=> b[1]-a[1]).slice(0,5);
+},[sales]);
+
+return (
+  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+    <Section title="Ringkasan Hari Ini">
+      <div className="text-sm space-y-1">
+        <div>Transaksi: {todaySales.length}</div>
+        <div>Omzet: {fmtIDR(sum(todaySales, s=>s.total))}</div>
+        <div>Piutang: {fmtIDR(sum(todaySales, s=>s.due))}</div>
+      </div>
+    </Section>
+    <Section title="Ringkasan Bulan Ini">
+      <div className="text-sm space-y-1">
+        <div>Transaksi: {monthSales.length}</div>
+        <div>Omzet: {fmtIDR(sum(monthSales, s=>s.total))}</div>
+        <div>Piutang: {fmtIDR(sum(monthSales, s=>s.due))}</div>
+      </div>
+    </Section>
+    <Section title="Top Item (nilai penjualan)">
+      <div className="text-sm">
+        {topItems.map(([name, val])=> (
+          <div key={name} className="flex items-center justify-between border-b py-1">
+            <div>{name}</div>
+            <div className="font-medium">{fmtIDR(val)}</div>
+          </div>
+        ))}
+        {!topItems.length && <div className="text-gray-500">Belum ada data</div>}
+      </div>
+    </Section>
+    <Section title="Riwayat Penjualan (detail)">
+      <div className="max-h-[400px] overflow-auto text-sm">
+        {sales.map((s)=> (
+          <details key={s.id} className="border rounded-xl p-2 mb-2">
+            <summary className="cursor-pointer flex items-center justify-between">
+              <div className="font-medium">{s.id} — {s.customer}</div>
+              <div>{fmtIDR(s.total)}</div>
+            </summary>
+            <div className="text-xs text-gray-600">{new Date(s.date).toLocaleString()}</div>
+            <table className="w-full text-xs mt-2">
+              <thead><tr className="border-b"><th className="p-1 text-left">Item</th><th className="p-1">Qty</th><th className="p-1">Harga</th><th className="p-1 text-right">Subtotal</th></tr></thead>
+              <tbody>
+                {s.lines.map((l,i)=> (
+                  <tr key={i} className="border-b">
+                    <td className="p-1">{l.name}</td>
+                    <td className="p-1 text-center">{l.qty} {l.unit}</td>
+                    <td className="p-1 text-right">{fmtIDR(l.price)}</td>
+                    <td className="p-1 text-right">{fmtIDR(l.qty*l.price)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+        ))}
+      </div>
+    </Section>
+    <Section title="Inventori (Material)">
+      <div className="max-h-[400px] overflow-auto text-sm">
+        <table className="w-full text-sm">
+          <thead className="sticky top-0 bg-white"><tr className="border-b"><th className="p-2 text-left">Item</th><th className="p-2">Stok</th><th className="p-2">Unit</th><th className="p-2 text-right">Nilai</th></tr></thead>
+          <tbody>
+            {catalog.filter(c=>c.type==='material').map((c)=> (
+              <tr key={c.id} className="border-b">
+                <td className="p-2">{c.name}</td>
+                <td className="p-2 text-center">{c.stock}</td>
+                <td className="p-2 text-center">{c.unit}</td>
+                <td className="p-2 text-right">{fmtIDR((c.stock||0)*c.price)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </Section>
+  </div>
+);
+
+}
+
+// ----- Settings View ----- function Settings() { const [form, setForm] = useState(company); return ( <div className="grid grid-cols-1 lg:grid-cols-2 gap-4"> <Section title="Profil Usaha"> <div className="space-y-2"> <input value={form.name} onChange={e=>setForm({...form, name:e.target.value})} className="w-full border rounded-xl px-3 py-2" placeholder="Nama usaha"/> <input value={form.address} onChange={e=>setForm({...form, address:e.target.value})} className="w-full border rounded-xl px-3 py-2" placeholder="Alamat"/> <input value={form.phone} onChange={e=>setForm({...form, phone:e.target.value})} className="w-full border rounded-xl px-3 py-2" placeholder="Telepon"/> <div className="flex gap-2"> <button onClick={()=>setCompany(form)} className="px-4 py-2 bg-black text-white rounded-xl">Simpan</button> <button onClick={()=>{ if (confirm('Reset semua data?')) { setCatalog(initialCatalog); setSales([]); setPurchases([]); setProjects([]); setCompany(form); }}} className="px-4 py-2 bg-red-600 text-white rounded-xl">Reset Data</button> </div> </div> </Section> <Section title="Tambah Produk/Jasa"> <AddItemForm onAdd={addCatalogItem} /> <div className="text-xs text-gray-500 mt-2">Tips: Tambahkan variasi ketebalan/jenis kaca sebagai item terpisah agar stok & harga akurat.</div> </Section> </div> ); }
+
+function AddItemForm({ onAdd }) { const [form, setForm] = useState({ name:"", type:"material", unit:"m²", price:0, stock:0 }); const doAdd = () => { if (!form.name) return alert("Nama item wajib"); if (form.type==='material' && (form.stock==null)) return alert("Isi stok awal"); onAdd(form); setForm({ name:"", type:"material", unit:"m²", price:0, stock:0 }); }; return ( <div className="space-y-2"> <div className="grid grid-cols-2 gap-2"> <input className="border rounded-xl px-3 py-2" placeholder="Nama item" value={form.name} onChange={e=>setForm({...form, name:e.target.value})}/> <select className="border rounded-xl px-3 py-2" value={form.type} onChange={e=>setForm({...form, type:e.target.value})}> <option value="material">Material</option> <option value="service">Jasa</option> </select> </div> <div className="grid grid-cols-3 gap-2"> <input className="border rounded-xl px-3 py-2" placeholder="Unit (m²/m/pcs/set)" value={form.unit} onChange={e=>setForm({...form, unit:e.target.value})}/> <input type="number" className="border rounded-xl px-3 py-2" placeholder="Harga jual" value={form.price} onChange={e=>setForm({...form, price:Number(e.target.value)})}/> {form.type==='material' && ( <input type="number" className="border rounded-xl px-3 py-2" placeholder="Stok awal" value={form.stock} onChange={e=>setForm({...form, stock:Number(e.target.value)})}/> )} </div> <button onClick={doAdd} className="px-4 py-2 bg-gray-900 text-white rounded-xl">Tambah</button> </div> ); }
+
+// ----- Layout ----- return ( <div className="min-h-screen bg-gray-100"> <div className="max-w-7xl mx-auto p-4 md:p-6"> <header className="mb-4"> <div className="flex items-center justify-between"> <div> <h1 className="text-2xl md:text-3xl font-extrabold">KARYA • POS & Inventori</h1> <div className="text-gray-600 text-sm">{company.name} • {company.address} • {company.phone}</div> </div> <div className="flex gap-2"> <TabButton id="penjualan" label="Penjualan" /> <TabButton id="inventori" label="Inventori" /> <TabButton id="proyek" label="Proyek" /> <TabButton id="laporan" label="Laporan" /> <TabButton id="pengaturan" label="Pengaturan" /> </div> </div> </header>
+
+{tab === "penjualan" && <Penjualan/>}
+    {tab === "inventori" && <Inventory/>}
+    {tab === "proyek" && <ProjectsView/>}
+    {tab === "laporan" && <Reports/>}
+    {tab === "pengaturan" && <Settings/>}
+
+    <footer className="mt-8 text-xs text-gray-500">
+      Prototype lokal (data tersimpan di browser). Cocok untuk uji coba. Siap di-upgrade ke backend (Laravel/Node) bila dibutuhkan.
+    </footer>
+  </div>
+</div>
+
+); }
+
